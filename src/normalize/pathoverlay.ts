@@ -1,7 +1,8 @@
 import type {SignalRef} from 'vega';
-import {array, isObject} from 'vega-util';
+import {isObject} from 'vega-util';
 import {Config} from '../config.js';
-import {LabelDef, LabelInheritChannel} from '../channeldef.js';
+import {LabelDef} from '../channeldef.js';
+import {getDefaultLabelPosition, getInheritedLabelProps} from '../label.js';
 import {Encoding, normalizeEncoding} from '../encoding.js';
 import {ExprRef} from '../expr.js';
 import {AreaConfig, isMarkDef, LineConfig, Mark, MarkConfig, MarkDef} from '../mark.js';
@@ -79,45 +80,38 @@ function getLineOverlay(
   }
 }
 
-const COLOR_INHERIT_CHANNELS = new Set<LabelInheritChannel>(['color', 'fill', 'stroke']);
-
 /**
  * The label of a path mark goes onto the point overlay, which has the same encoding. It gets the default positions of
  * the path mark. The point overlay only knows its own mark definition, so values that the labels inherit from the path
- * mark definition move into the label's `mark`, where the label's own properties still win.
+ * mark definition and config move into the label's `mark`, where the label's own properties still win.
  */
 function getOverlayLabel(
   label: LabelDef<string>,
   markDef: MarkDef,
+  pointOverlay: MarkConfig<ExprRef | SignalRef>,
   encoding: Encoding<string>,
   config: Config<SignalRef>,
 ): LabelDef<string> {
   const horizontal = initMarkdef(markDef, encoding, config).orient === 'horizontal';
-  const mark: Record<string, any> = {...label.mark};
-  for (const channel of array(label.inherit ?? [])) {
-    const value = (markDef as any)[channel];
-    if (encoding[channel] || value === undefined) {
-      continue;
-    }
-    const isColor = COLOR_INHERIT_CHANNELS.has(channel);
-    const props = isColor ? ['color', 'fill'] : ['opacity', 'fillOpacity'];
-    if (props.every((prop) => mark[prop] === undefined)) {
-      mark[isColor ? 'fill' : 'fillOpacity'] = value;
+  const mark: Record<string, unknown> = {...label.mark};
+  // The transparent overlay draws nothing, so it must not hide the opacity of the mark that the labels inherit.
+  const {opacity, ...overlayProps} = pointOverlay;
+  const overlayDef = {...markDef, ...overlayProps, ...(opacity ? {opacity} : {})} as MarkDef;
+  const inherited = getInheritedLabelProps(
+    label.inherit,
+    mark,
+    (channel) => !!encoding[channel],
+    (channel) => getMarkPropOrConfig(channel, overlayDef, config),
+  );
+  for (const {target, value} of inherited) {
+    // Channel definitions are copied by the compiler, from the same encoding on the point overlay.
+    if (value !== undefined) {
+      mark[target] = value;
     }
   }
   return {
     ...label,
-    position:
-      label.position ??
-      (horizontal
-        ? [
-            {anchor: 'right', offset: 3},
-            {anchor: 'left', offset: 3},
-          ]
-        : [
-            {anchor: 'top', offset: 3},
-            {anchor: 'bottom', offset: 3},
-          ]),
+    position: label.position ?? getDefaultLabelPosition(markDef.type, {horizontal}),
     ...(keys(mark).length > 0 ? {mark} : {}),
   };
 }
@@ -207,7 +201,7 @@ export class PathOverlayNormalizer implements NonFacetUnitNormalizer<UnitSpecWit
     overlayEncoding = omit(overlayEncoding, ['y2', 'x2', 'label']);
     const lineOverlayEncoding = overlayEncoding;
     if (labeled) {
-      overlayEncoding = {...overlayEncoding, label: getOverlayLabel(label, markDef, encoding, config)};
+      overlayEncoding = {...overlayEncoding, label: getOverlayLabel(label, markDef, pointOverlay, encoding, config)};
     }
 
     if (lineOverlay) {

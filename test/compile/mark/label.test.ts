@@ -240,6 +240,21 @@ describe('encoding.label', () => {
       }
     });
 
+    it('uses one label mark for scales that never have negative values', () => {
+      const scales = [{type: 'log'}, {type: 'sqrt'}, {domain: [10, 0]}, {domainMin: 5}];
+      for (const scale of scales) {
+        const marks = compileMarks(barSpec('bar', {y: {field: 'b', type: 'quantitative', aggregate: 'sum', scale}}));
+        expect(labelMarkNames(marks)).toEqual(['marks_label']);
+      }
+    });
+
+    it('uses two label marks for a domain with negative values or without numbers', () => {
+      for (const scale of [{domain: [-1, 5]}, {domain: {unionWith: [0, 1]}}, {type: 'linear'}, {zero: false}]) {
+        const marks = compileMarks(barSpec('bar', {y: {field: 'b', type: 'quantitative', aggregate: 'sum', scale}}));
+        expect(labelMarkNames(marks)).toEqual(['marks_label', 'marks_label_negative']);
+      }
+    });
+
     it('uses two label marks when the domain can include negative values', () => {
       const marks = compileMarks(
         barSpec('bar', {y: {field: 'b', type: 'quantitative', aggregate: 'sum', scale: {domain: [-5, 10]}}}),
@@ -440,9 +455,43 @@ describe('encoding.label', () => {
       expect(update.fillOpacity).toEqual({value: 0.2});
     });
 
-    it('ignores a channel that the mark does not set', () => {
-      const update = labelUpdate('point', {}, {inherit: ['color', 'stroke', 'strokeOpacity']});
-      expect(update.fill).toEqual({value: 'black'});
+    it('uses the default mark color for a color the mark does not set', () => {
+      expect(labelUpdate('point', {}, {inherit: ['color', 'stroke', 'strokeOpacity']}).fill).toEqual({
+        value: '#4c78a8',
+      });
+      expect(labelUpdate('point', {}, {inherit: ['stroke', 'strokeOpacity']}).fill).toEqual({value: 'black'});
+    });
+
+    it('uses the color of a bar without a color channel', () => {
+      const update = labelUpdate('bar', {y: {field: 'b', type: 'quantitative', aggregate: 'sum'}}, {inherit: 'color'});
+      expect(update.fill).toEqual({value: '#4c78a8'});
+    });
+
+    it('uses the color of the mark config', () => {
+      const compileWithConfig = (config: any, mark: any, label: any) =>
+        findMark(
+          compileMarks({
+            data: DATA,
+            config,
+            mark,
+            encoding: {...encoding, label: {field: 'c', type: 'nominal', ...label}},
+          }),
+          mark === 'line' ? 'layer_1_marks_label' : 'marks_label',
+        ).encode.update;
+      expect(compileWithConfig({point: {color: 'green'}}, 'point', {inherit: 'color'}).fill).toEqual({
+        value: 'green',
+      });
+      expect(compileWithConfig({mark: {color: 'purple'}}, 'point', {inherit: 'color'}).fill).toEqual({
+        value: 'purple',
+      });
+      expect(
+        compileWithConfig({line: {color: 'red', opacity: 0.4}}, 'line', {inherit: ['color', 'opacity']}),
+      ).toMatchObject({fill: {value: 'red'}, fillOpacity: {value: 0.4}});
+    });
+
+    it('does not inherit the opacity 0 of a line, so its labels stay visible', () => {
+      const update = labelUpdate({type: 'line', opacity: 0}, {}, {inherit: 'opacity'});
+      expect(update.fillOpacity).toBeUndefined();
     });
 
     it('inherits the color of a line through its point overlay', () => {
@@ -653,6 +702,52 @@ describe('encoding.label', () => {
     }),
   );
 
+  describe('references to datum', () => {
+    const labelText = (label: any, data: any = DATA) =>
+      JSON.stringify(
+        findMark(
+          compileMarks({data, mark: 'point', encoding: {x: {field: 'a', type: 'quantitative'}, label}}),
+          'marks_label',
+        ).encode.update.text,
+      );
+
+    it('keeps a field named datum', () => {
+      const text = labelText({field: 'datum', type: 'nominal'});
+      expect(text).toContain('datum.datum[\\"datum\\"]');
+      expect(text).not.toContain('datum.datum.datum');
+      expect(text).not.toContain('\\"datum.datum\\"');
+    });
+
+    it('keeps a field that contains the word datum', () => {
+      const text = labelText({field: 'start datum', type: 'nominal'});
+      expect(text).toContain('datum.datum[\\"start datum\\"]');
+    });
+
+    it('keeps string literals in expressions and rewrites only the references', () => {
+      const text = labelText({
+        condition: {test: "datum.c == 'datum' && datum['datum'] == \"datum\"", value: 'x'},
+        field: 'c',
+        type: 'nominal',
+      });
+      const {test} = JSON.parse(`[${text.slice(1, -1)}]`)[0];
+      expect(test).toBe("datum.datum.c == 'datum' && datum.datum['datum'] == \"datum\"");
+    });
+
+    it('rewrites a field that is already nested', () => {
+      const {test} = JSON.parse(
+        labelText({condition: {test: 'datum.datum.x > 0', value: 'x'}, field: 'c', type: 'nominal'}),
+      )[0];
+      expect(test).toBe('datum.datum.datum.x > 0');
+    });
+
+    it('does not rewrite the property of a member expression', () => {
+      const {test} = JSON.parse(
+        labelText({condition: {test: 'row.datum > datum', value: 'x'}, field: 'c', type: 'nominal'}),
+      )[0];
+      expect(test).toBe('row.datum > datum.datum');
+    });
+  });
+
   describe('avoidMarks', () => {
     const encoding: any = {
       x: {field: 'a', type: 'quantitative'},
@@ -834,6 +929,12 @@ describe('encoding.label', () => {
 });
 
 describe('rebaseOntoItemDatum', () => {
+  it('only rewrites identifiers in expressions', () => {
+    expect(rebaseOntoItemDatum({signal: `datum["datum"] + 'datum' + a.datum + datum.datum + "a\\"datum"`})).toEqual({
+      signal: `datum.datum["datum"] + 'datum' + a.datum + datum.datum.datum + "a\\"datum"`,
+    });
+  });
+
   it('moves field references down one level', () => {
     expect(rebaseOntoItemDatum({field: 'a'})).toEqual({field: 'datum.a'});
   });

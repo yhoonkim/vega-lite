@@ -82,7 +82,7 @@ The label transform sets `x`, `y`, `align`, and `baseline` of each label. Vega-L
 
 Vega anchors are absolute: `top` is always the top edge of a bar. A bar that grows down needs the `bottom` edge, and a horizontal bar that grows left needs the `left` edge. The compiler cannot see the data, so unless the measure is known to be non-negative, it emits two label marks that read the same bars. The first uses the default anchors and has an empty text for negative values. The second uses the opposite anchors (`bottom` or `left`) and has an empty text for positive values.
 
-The measure is known to be non-negative when its aggregate is `count`, `distinct`, `valid`, `missing`, `variance`, `variancep`, `stdev`, or `stdevp`, or when its scale `domain` or `domainMin` starts at `0` or more. A stacked bar, a bar with a second measure channel (`y2` or `x2`), and a label with its own `position` get one label mark.
+The measure is known to be non-negative when its aggregate is `count`, `distinct`, `valid`, `missing`, `variance`, `variancep`, `stdev`, or `stdevp`, or when its scale is `log` or `sqrt`, or its scale `domain` or `domainMin` is at `0` or more. A stacked bar, a bar with a second measure channel (`y2` or `x2`), and a label with its own `position` get one label mark.
 
 <span class="vl-example" data-name="label_bar_negative"></span>
 
@@ -92,7 +92,7 @@ A label with empty text still takes a little space in the layout of the transfor
 
 ### Lines, Trails, and Areas
 
-A label on a `line`, `trail`, or `area` mark goes on the point overlay of the mark. If the mark sets `point`, the labels use those points. Otherwise, Vega-Lite adds the overlay as `"point": "transparent"`, so the points are invisible and never block labels. The overlay is not grouped by series, so the labels of all series are placed together, and they avoid every line.
+A label on a `line`, `trail`, or `area` mark goes on the point overlay of the mark. If the mark sets `point`, the labels use those points. Otherwise, or if the mark sets `point: false`, Vega-Lite adds the overlay as `"point": "transparent"`, so the points are invisible and never block labels. The overlay is not grouped by series, so the labels of all series are placed together, and they avoid every line.
 
 <span class="vl-example" data-name="label_line"></span>
 
@@ -130,7 +130,7 @@ Labels are placed in layer order, and then in the order of the data, so an earli
 
 ### Label Obstacle
 
-The `labelObstacle` mark property sets whether labels avoid a mark. Set it to `false` to let labels overlap the mark, for example for a highlight band or the box of a selection.
+The `labelObstacle` mark property sets whether labels avoid a mark. Set it to `false` to let labels overlap the mark, for example for a highlight band or an annotation rectangle. This is a mark definition property, so it cannot be set in `config`.
 
 {% include table.html props="labelObstacle" source="MarkDef" %}
 
@@ -151,10 +151,15 @@ Labels are not interactive.
 ## Limitations
 
 - **Empty labels take space.** The `label` transform places a label with empty text as a box that is zero wide and one font size tall, and later labels avoid it. Blanking labels with a condition therefore gives fewer labels than expected, and so do the two label marks of positive and negative bars. Remove rows with a `filter` transform instead of blanking their labels. Skipping empty labels would be a change in Vega.
+- **Two label marks for most bars.** The compiler cannot see the data, so it assumes that the measure of a bar can be negative and emits two label marks, with the empty-label cost above. Set a `position`, use a scale that is known to be non-negative (see [Bars](#bar)), or aggregate with `count` to get one label mark.
 - **One color inside and outside a bar.** The transform chooses between inside and outside after the encoding runs, and does not record the choice, so the color of a bar label cannot depend on where the label is placed.
 - **Stacked bars with a corner radius** compile to unnamed nested groups, so they cannot be labeled or avoided.
 - **Zoom and pan.** Labels do not run their layout again when only the items of the base mark move, such as when a scale domain changes ([vega/vega#4385](https://github.com/vega/vega/issues/4385), open).
 - **`inherit` scope.** Labels inherit only color and opacity channels. Tooltip, href, and description are not inherited, because labels are not interactive.
 - **Brush marks.** The brush marks of interval selections are not avoided.
 
-Placement relies on the fixes [vega/vega#4383](https://github.com/vega/vega/issues/4383) (labels placed inside their item block later labels) and [vega/vega#4384](https://github.com/vega/vega/issues/4384) (labels that fit nowhere keep undefined positions), which are in Vega.
+{:#vega-version}
+
+## Required Vega Version
+
+Placement relies on the fixes [vega/vega#4383](https://github.com/vega/vega/issues/4383) (labels placed inside their item block later labels) and [vega/vega#4384](https://github.com/vega/vega/issues/4384) (labels that fit nowhere keep undefined positions). Both are merged into the Vega repository (in November 2026) but are not in a Vega release yet: the latest release, Vega 6.4.0 (`vega-label` 2.1.3), does not have them. Use the first Vega release after 6.4.0, or a build from the main branch, until then. Without the fixes, labels placed inside their item can overlap later labels, and labels that fit nowhere can affect the layout bounds.

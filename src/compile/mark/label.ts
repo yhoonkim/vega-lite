@@ -1,9 +1,12 @@
-import type {LabelAnchor, LabelTransform} from 'vega';
+import type {LabelTransform} from 'vega';
 import {array, isArray, isNumber, isObject, isString} from 'vega-util';
 import {isCountingAggregateOp} from '../../aggregate.js';
-import {isFieldDef, type LabelInheritChannel, type LabelPosition} from '../../channeldef.js';
+import {isFieldDef, type LabelPosition} from '../../channeldef.js';
+import {getDefaultLabelPosition, getInheritedLabelProps} from '../../label.js';
 import * as log from '../../log/index.js';
-import {getStyles, signalOrValueRef} from '../common.js';
+import {NormalizedUnitSpec} from '../../spec/index.js';
+import {VgEncodeEntry} from '../../vega.schema.js';
+import {getMarkPropOrConfig, getStyles, signalOrValueRef} from '../common.js';
 import {isLayerModel, isUnitModel, type Model} from '../model.js';
 import {UnitModel} from '../unit.js';
 import {nonPosition} from './encode/nonposition.js';
@@ -12,16 +15,11 @@ import {scaleClip} from './mark.js';
 
 const DEFAULT_OFFSET = 2;
 
-const POINT_POSITION: readonly LabelPosition[] = (
-  ['top-right', 'top', 'top-left', 'left', 'bottom-left', 'bottom', 'bottom-right', 'right'] as LabelAnchor[]
-).map((anchor) => ({anchor, offset: DEFAULT_OFFSET}));
-
-const MIDDLE_POSITION: readonly LabelPosition[] = [{anchor: 'middle', offset: 0}];
-
 // Aggregates that never produce a negative value.
 const NON_NEGATIVE_AGGREGATES = new Set(['variance', 'variancep', 'stdev', 'stdevp']);
 
-const COLOR_INHERIT_CHANNELS = new Set<LabelInheritChannel>(['color', 'fill', 'stroke']);
+// Scale types whose domain never includes negative values.
+const NON_NEGATIVE_SCALE_TYPES = new Set(['log', 'sqrt']);
 
 // The label transform sets the position and alignment of each label, and text with an angle is not supported.
 const IGNORED_MARK_PROPERTIES = ['align', 'baseline', 'dx', 'dy', 'angle', 'radius', 'theta'] as const;
@@ -43,30 +41,41 @@ const IGNORED_ENCODE_CHANNELS = [
   'theta',
 ];
 
+// Matches a string literal, or a `datum` identifier that is not the property of a member expression.
+const DATUM_REFERENCE = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w$.])datum(?![\w$])/g;
+
+/**
+ * Moves the references to `datum` in an expression one level down, and leaves string literals and properties alone.
+ */
+function rebaseExpression(expression: string): string {
+  return expression.replace(DATUM_REFERENCE, (match) => (match === 'datum' ? 'datum.datum' : match));
+}
+
 /**
  * The label mark reads the items of the base mark, which keep the data row under `datum`.
  * So data field references move one level down: `datum.a` becomes `datum.datum.a`.
+ * Expressions are rewritten by `rebaseExpression`, so the compiler should build field references with the prefix.
  */
-export function rebaseOntoItemDatum(ref: any): any {
+export function rebaseOntoItemDatum<T>(ref: T): T {
   if (isArray(ref)) {
-    return ref.map(rebaseOntoItemDatum);
+    return ref.map(rebaseOntoItemDatum) as T;
   }
   if (!isObject(ref)) {
     return ref;
   }
-  const result: Record<string, any> = {};
+  const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(ref)) {
     if (key === 'field' && isString(value)) {
       result[key] = `datum.${value}`;
     } else if ((key === 'signal' || key === 'test') && isString(value)) {
-      result[key] = value.replace(/\bdatum\b/g, 'datum.datum');
+      result[key] = rebaseExpression(value);
     } else if (key === 'value' || key === 'scale') {
       result[key] = value;
     } else {
       result[key] = rebaseOntoItemDatum(value);
     }
   }
-  return result;
+  return result as T;
 }
 
 /**
@@ -80,18 +89,23 @@ function isHorizontal(unit: UnitModel) {
   return unit.markDef.orient === 'horizontal';
 }
 
-function getDefaultPosition(unit: UnitModel, opposite = false): readonly LabelPosition[] {
-  if (unit.mark === 'bar' && !isStacked(unit)) {
-    const anchor: LabelAnchor = isHorizontal(unit) ? (opposite ? 'left' : 'right') : opposite ? 'bottom' : 'top';
-    return [
-      {anchor, offset: DEFAULT_OFFSET},
-      {anchor, offset: -DEFAULT_OFFSET},
-    ];
+function getDefaultPosition(unit: UnitModel, opposite = false): LabelPosition[] {
+  return getDefaultLabelPosition(unit.mark, {horizontal: isHorizontal(unit), stacked: isStacked(unit), opposite});
+}
+
+/**
+ * Whether the scale of the measure is known to have no negative values.
+ */
+function isNonNegativeScale(scale: {type?: string; domain?: unknown; domainMin?: unknown} | undefined) {
+  if (!scale) {
+    return false;
   }
-  if (unit.mark === 'bar' || unit.mark === 'rect') {
-    return MIDDLE_POSITION;
+  if (scale.type && NON_NEGATIVE_SCALE_TYPES.has(scale.type)) {
+    return true;
   }
-  return POINT_POSITION;
+  const bounds = isArray(scale.domain) ? scale.domain : [scale.domainMin];
+  const numbers = bounds.filter(isNumber);
+  return numbers.length > 0 && Math.min(...numbers) >= 0;
 }
 
 /**
@@ -109,70 +123,73 @@ function getSignedMeasureField(unit: UnitModel): string | undefined {
     return undefined;
   }
   const {aggregate, scale} = channelDef;
-  if (isCountingAggregateOp(aggregate) || NON_NEGATIVE_AGGREGATES.has(aggregate as string)) {
+  if (
+    isCountingAggregateOp(aggregate) ||
+    NON_NEGATIVE_AGGREGATES.has(aggregate as string) ||
+    isNonNegativeScale(scale)
+  ) {
     return undefined;
   }
-  const domain = scale?.domain;
-  const domainMin = isArray(domain) ? domain[0] : scale?.domainMin;
-  if (isNumber(domainMin) && domainMin >= 0) {
-    return undefined;
-  }
-  return unit.vgField(channel, {expr: 'datum'}).replace(/\bdatum\b/, 'datum.datum');
+  return rebaseExpression(unit.vgField(channel, {expr: 'datum'}));
 }
 
 /**
  * The fill and fill opacity of the labels that come from channels of the labeled mark.
- * A channel definition is copied with its scale and conditions. A mark definition value is only used without a channel definition.
+ * A channel definition is copied with its scale and conditions. A mark definition value or config value is only used
+ * without a channel definition. See `getInheritedLabelProps` for the rules that the normalizer shares.
  */
-function getInheritedEncode(unit: UnitModel, markProps: Record<string, any>): Record<string, any> {
-  const update: Record<string, any> = {};
-  const labelSetsFill = markProps.color !== undefined || markProps.fill !== undefined;
-  const labelSetsFillOpacity = markProps.opacity !== undefined || markProps.fillOpacity !== undefined;
-  for (const channel of array(unit.encoding.label.inherit ?? [])) {
-    const isColor = COLOR_INHERIT_CHANNELS.has(channel);
-    const vgChannel = isColor ? 'fill' : 'fillOpacity';
-    if ((isColor ? labelSetsFill : labelSetsFillOpacity) || update[vgChannel]) {
-      continue;
-    }
-    if (unit.encoding[channel]) {
-      Object.assign(update, nonPosition(channel, unit, {vgChannel}));
+function getInheritedEncode(unit: UnitModel, markProps: LabelMarkProps): VgEncodeEntry {
+  const update: VgEncodeEntry = {};
+  const inherited = getInheritedLabelProps(
+    unit.encoding.label.inherit,
+    markProps,
+    (channel) => !!unit.encoding[channel],
+    (channel) => getMarkPropOrConfig(channel, unit.markDef, unit.config),
+  );
+  for (const {target, channel, value} of inherited) {
+    if (value === undefined) {
+      Object.assign(update, nonPosition(channel, unit, {vgChannel: target}));
     } else {
-      const value = (unit.markDef as any)[channel];
-      // A fully transparent base mark, such as an invisible point layer, must not hide its labels.
-      if (value !== undefined && !(vgChannel === 'fillOpacity' && value === 0)) {
-        update[vgChannel] = signalOrValueRef(value);
-      }
+      update[target] = signalOrValueRef(value as number | string);
     }
   }
   return update;
 }
 
-function getLabelEncode(unit: UnitModel) {
+interface LabelMarkProps {
+  color?: unknown;
+  fill?: unknown;
+  opacity?: unknown;
+  fillOpacity?: unknown;
+}
+
+function getLabelEncode(unit: UnitModel): {update: VgEncodeEntry; markDef: UnitModel['markDef']} {
   const {label} = unit.encoding;
   const {position: _position, mark: markProps = {}, padding: _padding, inherit: _inherit, ...textChannelDef} = label;
 
   for (const prop of IGNORED_MARK_PROPERTIES) {
-    if ((markProps as any)[prop] !== undefined) {
+    if (markProps[prop] !== undefined) {
       log.warn(log.message.labelIgnoresProperty(prop));
     }
   }
 
-  // A throwaway text unit whose parent is the labeled unit, so selections and config resolve as they do for the base mark.
-  const textModel = new UnitModel(
-    {data: null, mark: {...markProps, type: 'text'}, encoding: {text: textChannelDef}} as any,
-    unit,
-    '',
-    undefined,
-    unit.config,
-  );
+  // The labels are a text mark, so a throwaway text unit runs the encoders of the text mark (text formats, conditions,
+  // and config and style defaults) instead of copying them. Its parent is the labeled unit, so that the selections of
+  // the labeled unit are found. The unit never joins the model tree, so it adds no data, scales, or marks.
+  const textSpec: NormalizedUnitSpec = {
+    data: null,
+    mark: {...markProps, type: 'text'},
+    encoding: {text: textChannelDef},
+  };
+  const textModel = new UnitModel(textSpec, unit, '', undefined, unit.config);
   textModel.parseScale();
   textModel.parseSelections();
 
-  const update: Record<string, any> = {};
-  const entry = {...text.encodeEntry(textModel), ...getInheritedEncode(unit, markProps)} as Record<string, any>;
+  const update: VgEncodeEntry = {};
+  const entry: VgEncodeEntry = {...text.encodeEntry(textModel), ...getInheritedEncode(unit, markProps)};
   for (const [channel, ref] of Object.entries(entry)) {
     if (!IGNORED_ENCODE_CHANNELS.includes(channel)) {
-      update[channel] = rebaseOntoItemDatum(ref);
+      update[channel as keyof VgEncodeEntry] = rebaseOntoItemDatum(ref);
     }
   }
 
@@ -187,6 +204,18 @@ function getLabelEncode(unit: UnitModel) {
     delete update.opacity;
   }
   return {update, markDef: textModel.markDef};
+}
+
+/** A text mark that labels the items of a base mark. */
+export interface LabelMark {
+  name: string;
+  type: 'text';
+  clip?: boolean;
+  style?: string | string[];
+  interactive: false;
+  from: {data: string};
+  encode: {update: VgEncodeEntry};
+  transform: [LabelTransform];
 }
 
 function getLabelTransform(
@@ -212,14 +241,14 @@ export function getLabelMarkName(unit: UnitModel, negative = false) {
  * The text marks that label the items of a unit's base mark: one, or two for bars that can be negative.
  * The second mark avoids the first.
  */
-export function getLabelMarks(unit: UnitModel, avoidMarks: string[]) {
+export function getLabelMarks(unit: UnitModel, avoidMarks: string[]): LabelMark[] {
   const {update, markDef} = getLabelEncode(unit);
   const style = getStyles(markDef);
   const clip = markDef.clip ?? scaleClip(unit);
   const {position, padding} = unit.encoding.label;
   const signedField = getSignedMeasureField(unit);
 
-  const makeMark = (negative: boolean | undefined, avoid: string[]) => {
+  const makeMark = (negative: boolean | undefined, avoid: string[]): LabelMark => {
     const emptyWhen = negative === undefined ? undefined : `${signedField} ${negative ? '>=' : '<'} 0`;
     return {
       name: getLabelMarkName(unit, negative),
@@ -253,6 +282,10 @@ function collectUnits(model: Model, out: UnitModel[] = []): UnitModel[] {
   return out;
 }
 
+function getNamedMarks(unit: UnitModel): readonly {name?: string}[] {
+  return array(unit.component.mark ?? []);
+}
+
 /**
  * Names of the outermost Vega marks of a unit that labels must avoid.
  */
@@ -260,16 +293,16 @@ function obstacleMarkNames(unit: UnitModel): string[] {
   if (!(unit.markDef.labelObstacle ?? unit.mark !== 'area')) {
     return [];
   }
-  return array(unit.component.mark ?? [])
-    .map((m: any) => m.name)
-    .filter((name: string | undefined) => name);
+  return getNamedMarks(unit)
+    .map((m) => m.name)
+    .filter((name) => name);
 }
 
 /**
  * A label reads the base mark by name, which only works when the unit compiles to a named mark in the scope of the view.
  */
 function canBeLabeled(unit: UnitModel): boolean {
-  const labelable = array(unit.component.mark ?? []).some((m: any) => m.name === unit.getName('marks'));
+  const labelable = getNamedMarks(unit).some((m) => m.name === unit.getName('marks'));
   if (!labelable) {
     log.warn(log.message.labelOnUnnamedMark(unit.mark));
   }
@@ -281,14 +314,14 @@ function canBeLabeled(unit: UnitModel): boolean {
  * other marks, because Vega resolves `avoidMarks` at parse time. A label avoids every other visible mark of the view and
  * the labels of earlier label channels.
  */
-export function assembleLabelMarks(root: Model, marks: any[]): any[] {
+export function assembleLabelMarks<M extends {name?: string}>(root: Model, marks: M[]): (M | LabelMark)[] {
   const units = collectUnits(root);
   const labeledUnits = units.filter((unit) => unit.encoding.label && canBeLabeled(unit));
   if (labeledUnits.length === 0) {
     return marks;
   }
 
-  const labelMarks: any[] = [];
+  const labelMarks: LabelMark[] = [];
   for (const unit of labeledUnits) {
     const obstacles = units.filter((other) => other !== unit).flatMap(obstacleMarkNames);
     const earlierLabelNames = labelMarks.map((m) => m.name);

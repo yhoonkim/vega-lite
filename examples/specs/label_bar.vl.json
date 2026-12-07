@@ -4,6 +4,9 @@
   "data": {
     "url": "data/barley.json"
   },
+  "width": {
+    "step": 30
+  },
   "mark": "bar",
   "encoding": {
     "x": {
