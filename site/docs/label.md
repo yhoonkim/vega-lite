@@ -82,7 +82,7 @@ The label transform sets `x`, `y`, `align`, and `baseline` of each label. Vega-L
 
 Vega anchors are absolute: `top` is always the top edge of a bar. A bar that grows down needs the `bottom` edge, and a horizontal bar that grows left needs the `left` edge. The compiler cannot see the data, so unless the measure is known to be non-negative, it emits two label marks that read the same bars. The first uses the default anchors and has an empty text for negative values. The second uses the opposite anchors (`bottom` or `left`) and has an empty text for positive values.
 
-The measure is known to be non-negative when its aggregate is `count`, `distinct`, `valid`, `missing`, `variance`, `variancep`, `stdev`, or `stdevp`, or when its scale is `log` or `sqrt`, or its scale `domain` or `domainMin` is at `0` or more. A stacked bar, a bar with a second measure channel (`y2` or `x2`), and a label with its own `position` get one label mark.
+The measure is known to be non-negative when its aggregate is `count`, `distinct`, `valid`, `missing`, `variance`, `variancep`, `stdev`, or `stdevp`, or when its scale is `log`, or its scale `domain` or `domainMin` is at `0` or more. A stacked bar, a bar with a second measure channel (`y2` or `x2`), and a label with its own `position` get one label mark.
 
 <span class="vl-example" data-name="label_bar_negative"></span>
 
@@ -109,7 +109,7 @@ The `inherit` property lists channels of the labeled mark that the labels use to
 - `"color"`, `"fill"`, and `"stroke"` set the fill of the labels.
 - `"opacity"`, `"fillOpacity"`, and `"strokeOpacity"` set the fill opacity of the labels.
 
-A label copies the channel definition of the mark, including its scale and conditions, so the labels of a series have the color of the series. If the mark has no definition for the channel, the labels use the value in the mark definition. An opacity of `0` is not inherited, so the labels of an invisible mark stay visible. Properties in the `mark` of the label win over inherited values.
+A label copies the channel definition of the mark, including its scale and conditions, so the labels of a series have the color of the series. If the mark has no definition for the channel, the labels use the value in the mark definition. An opacity of `0` is not inherited, so the labels of an invisible mark stay visible. Properties in the `mark` of the label win over inherited values. Each channel is copied on its own: `inherit: "fill"` copies only a `fill` channel or mark value, so a mark that is colored through the `color` channel needs `inherit: "color"`.
 
 <span class="vl-example" data-name="label_line_inherit"></span>
 
@@ -156,6 +156,7 @@ Labels are not interactive.
 - **Stacked bars with a corner radius** compile to unnamed nested groups, so they cannot be labeled or avoided.
 - **Zoom and pan.** Labels do not run their layout again when only the items of the base mark move, such as when a scale domain changes ([vega/vega#4385](https://github.com/vega/vega/issues/4385), open).
 - **`inherit` scope.** Labels inherit only color and opacity channels. Tooltip, href, and description are not inherited, because labels are not interactive.
+- **Expressions are rewritten by a scanner, not a parser.** Label expressions refer to `datum`, and the compiler rewrites those references for the label items. It leaves strings, regular expression literals, properties, and object keys alone. A `/` starts a regular expression unless it follows an operand, so a regular expression right after a keyword such as `typeof` is not recognized.
 - **Brush marks.** The brush marks of interval selections are not avoided.
 
 {:#vega-version}

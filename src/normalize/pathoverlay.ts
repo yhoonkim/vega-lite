@@ -96,7 +96,7 @@ function getOverlayLabel(
   const mark: Record<string, unknown> = {...label.mark};
   // The transparent overlay draws nothing, so it must not hide the opacity of the mark that the labels inherit.
   const {opacity, ...overlayProps} = pointOverlay;
-  const overlayDef = {...markDef, ...overlayProps, ...(opacity ? {opacity} : {})} as MarkDef;
+  const overlayDef: MarkDef = {...markDef, ...overlayProps, ...(opacity ? {opacity} : {})};
   const inherited = getInheritedLabelProps(
     label.inherit,
     mark,
@@ -155,10 +155,13 @@ export class PathOverlayNormalizer implements NonFacetUnitNormalizer<UnitSpecWit
     const labeled = !!label && markDef.type !== 'rule';
 
     // Labels go on the point overlay, which is invisible unless the mark asks for points.
-    const pointOverlay =
-      getPointOverlay(markDef, config[markDef.type], encoding) || (labeled ? {opacity: 0} : undefined);
+    const requestedPointOverlay = getPointOverlay(markDef, config[markDef.type], encoding);
+    const pointOverlay = requestedPointOverlay || (labeled ? {opacity: 0} : undefined);
 
     const lineOverlay = markDef.type === 'area' && getLineOverlay(markDef, config[markDef.type]);
+
+    // The area is reduced only for overlays that the mark asks for, and not for the invisible overlay of a label.
+    const reducesAreaOpacity = !!requestedPointOverlay || !!lineOverlay;
 
     const layer: NormalizedUnitSpec[] = [
       {
@@ -166,6 +169,7 @@ export class PathOverlayNormalizer implements NonFacetUnitNormalizer<UnitSpecWit
         ...(params ? {params} : {}),
         mark: dropLineAndPoint({
           ...(markDef.type === 'area' &&
+          reducesAreaOpacity &&
           getMarkPropOrConfig('opacity', markDef, config) == undefined &&
           getMarkPropOrConfig('fillOpacity', markDef, config) == undefined
             ? {opacity: DEFAULT_REDUCED_OPACITY}

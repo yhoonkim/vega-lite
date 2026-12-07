@@ -19,7 +19,7 @@ const DEFAULT_OFFSET = 2;
 const NON_NEGATIVE_AGGREGATES = new Set(['variance', 'variancep', 'stdev', 'stdevp']);
 
 // Scale types whose domain never includes negative values.
-const NON_NEGATIVE_SCALE_TYPES = new Set(['log', 'sqrt']);
+const NON_NEGATIVE_SCALE_TYPES = new Set(['log']);
 
 // The label transform sets the position and alignment of each label, and text with an angle is not supported.
 const IGNORED_MARK_PROPERTIES = ['align', 'baseline', 'dx', 'dy', 'angle', 'radius', 'theta'] as const;
@@ -41,14 +41,83 @@ const IGNORED_ENCODE_CHANNELS = [
   'theta',
 ];
 
-// Matches a string literal, or a `datum` identifier that is not the property of a member expression.
-const DATUM_REFERENCE = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w$.])datum(?![\w$])/g;
+const IDENTIFIER_START = /[A-Za-z_$]/;
+const WORD_CHARACTER = /[\w$]/;
 
 /**
- * Moves the references to `datum` in an expression one level down, and leaves string literals and properties alone.
+ * Index after the string literal or the regular expression literal that starts at `start`.
+ * A regular expression ends at the first `/` outside of a character class, and then takes its flags.
  */
-function rebaseExpression(expression: string): string {
-  return expression.replace(DATUM_REFERENCE, (match) => (match === 'datum' ? 'datum.datum' : match));
+function skipLiteral(expression: string, start: number): number {
+  const open = expression[start];
+  const isRegex = open === '/';
+  let inClass = false;
+  let i = start + 1;
+  for (; i < expression.length; i++) {
+    const c = expression[i];
+    if (c === '\\') {
+      i++;
+    } else if (isRegex && c === '[') {
+      inClass = true;
+    } else if (isRegex && c === ']') {
+      inClass = false;
+    } else if (c === open && !inClass) {
+      break;
+    }
+  }
+  i++;
+  if (isRegex) {
+    while (i < expression.length && /[a-z]/i.test(expression[i])) {
+      i++;
+    }
+  }
+  return i;
+}
+
+/**
+ * Moves the references to `datum` in an expression one level down: `datum.a` becomes `datum.datum.a`.
+ * Strings, regular expression literals, properties (`a.datum`), and object keys (`{datum: 1}`) are left alone.
+ *
+ * This is a scanner and not a parser. A `/` starts a regular expression unless it follows an operand (an identifier,
+ * a number, a string, or a closing bracket), so a regular expression right after a keyword such as `typeof` is not
+ * recognized.
+ */
+export function rebaseExpression(expression: string): string {
+  let out = '';
+  let afterOperand = false;
+  let lastSignificant = '';
+  let i = 0;
+  while (i < expression.length) {
+    const c = expression[i];
+    let end = i + 1;
+    if (/\s/.test(c)) {
+      out += c;
+      i = end;
+      continue;
+    }
+    if (c === "'" || c === '"' || (c === '/' && !afterOperand)) {
+      end = skipLiteral(expression, i);
+      out += expression.slice(i, end);
+      afterOperand = true;
+    } else if (IDENTIFIER_START.test(c) || /\d/.test(c)) {
+      while (
+        end < expression.length &&
+        (WORD_CHARACTER.test(expression[end]) || (expression[end] === '.' && /\d/.test(c)))
+      ) {
+        end++;
+      }
+      const word = expression.slice(i, end);
+      const isObjectKey = /^\s*:/.test(expression.slice(end)) && (lastSignificant === '{' || lastSignificant === ',');
+      out += word === 'datum' && lastSignificant !== '.' && !isObjectKey ? 'datum.datum' : word;
+      afterOperand = true;
+    } else {
+      out += c;
+      afterOperand = c === ')' || c === ']';
+    }
+    lastSignificant = expression[end - 1];
+    i = end;
+  }
+  return out;
 }
 
 /**
@@ -103,9 +172,9 @@ function isNonNegativeScale(scale: {type?: string; domain?: unknown; domainMin?:
   if (scale.type && NON_NEGATIVE_SCALE_TYPES.has(scale.type)) {
     return true;
   }
+  // An expression or signal bound could be negative, so every bound has to be a number.
   const bounds = isArray(scale.domain) ? scale.domain : [scale.domainMin];
-  const numbers = bounds.filter(isNumber);
-  return numbers.length > 0 && Math.min(...numbers) >= 0;
+  return bounds.length > 0 && bounds.every(isNumber) && Math.min(...bounds) >= 0;
 }
 
 /**
@@ -150,7 +219,7 @@ function getInheritedEncode(unit: UnitModel, markProps: LabelMarkProps): VgEncod
     if (value === undefined) {
       Object.assign(update, nonPosition(channel, unit, {vgChannel: target}));
     } else {
-      update[target] = signalOrValueRef(value as number | string);
+      update[target] = signalOrValueRef(value);
     }
   }
   return update;

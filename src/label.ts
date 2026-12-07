@@ -1,5 +1,7 @@
-import type {LabelAnchor} from 'vega';
-import {array} from 'vega-util';
+import type {LabelAnchor, SignalRef} from 'vega';
+import {array, isNumber, isString} from 'vega-util';
+import {ExprRef, isExprRef} from './expr.js';
+import {isSignalRef} from './vega.schema.js';
 import type {LabelInheritChannel, LabelPosition} from './channeldef.js';
 import type {Mark} from './mark.js';
 
@@ -60,7 +62,14 @@ export interface InheritedLabelProp {
   target: 'fill' | 'fillOpacity';
   channel: LabelInheritChannel;
   /** The mark definition value, set when the mark has no channel definition to copy. */
-  value?: unknown;
+  value?: InheritableValue;
+}
+
+export type InheritableValue = string | number | SignalRef | ExprRef;
+
+/** Gradients and other object values cannot fill text, so they are not inherited. */
+function isInheritableValue(value: unknown): value is InheritableValue {
+  return isString(value) || isNumber(value) || isSignalRef(value) || isExprRef(value);
 }
 
 /**
@@ -90,7 +99,7 @@ export function getInheritedLabelProps(
       props.push({target, channel});
     } else {
       const value = getMarkValue(channel);
-      if (value !== undefined && !(target === 'fillOpacity' && value === 0)) {
+      if (isInheritableValue(value) && !(target === 'fillOpacity' && value === 0)) {
         props.push({target, channel, value});
       }
     }

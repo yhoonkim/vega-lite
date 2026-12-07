@@ -1,5 +1,5 @@
 import {compile} from '../../../src/compile/compile.js';
-import {rebaseOntoItemDatum} from '../../../src/compile/mark/label.js';
+import {rebaseExpression, rebaseOntoItemDatum} from '../../../src/compile/mark/label.js';
 import * as log from '../../../src/log/index.js';
 import {TopLevelSpec} from '../../../src/spec/index.js';
 
@@ -241,7 +241,7 @@ describe('encoding.label', () => {
     });
 
     it('uses one label mark for scales that never have negative values', () => {
-      const scales = [{type: 'log'}, {type: 'sqrt'}, {domain: [10, 0]}, {domainMin: 5}];
+      const scales = [{type: 'log'}, {domain: [10, 0]}, {domainMin: 5}];
       for (const scale of scales) {
         const marks = compileMarks(barSpec('bar', {y: {field: 'b', type: 'quantitative', aggregate: 'sum', scale}}));
         expect(labelMarkNames(marks)).toEqual(['marks_label']);
@@ -249,10 +249,27 @@ describe('encoding.label', () => {
     });
 
     it('uses two label marks for a domain with negative values or without numbers', () => {
-      for (const scale of [{domain: [-1, 5]}, {domain: {unionWith: [0, 1]}}, {type: 'linear'}, {zero: false}]) {
+      const scales = [
+        {domain: [-1, 5]},
+        {domain: [{expr: '-5'}, 10]},
+        {domain: [{signal: 'lo'}, 10]},
+        {domainMin: {expr: '-5'}},
+        {domain: {unionWith: [0, 1]}},
+        {type: 'sqrt'},
+        {type: 'linear'},
+        {zero: false},
+      ];
+      for (const scale of scales) {
         const marks = compileMarks(barSpec('bar', {y: {field: 'b', type: 'quantitative', aggregate: 'sum', scale}}));
         expect(labelMarkNames(marks)).toEqual(['marks_label', 'marks_label_negative']);
       }
+    });
+
+    it('uses two label marks for the default sqrt scale, which accepts negative values', () => {
+      const marks = compileMarks(
+        barSpec('bar', {y: {field: 'b', type: 'quantitative', aggregate: 'sum', scale: {type: 'sqrt'}}}),
+      );
+      expect(labelMarkNames(marks)).toEqual(['marks_label', 'marks_label_negative']);
     });
 
     it('uses two label marks when the domain can include negative values', () => {
@@ -300,6 +317,33 @@ describe('encoding.label', () => {
         anchor: ['top', 'bottom'],
         offset: [3, 3],
         avoidMarks: ['layer_0_marks'],
+      });
+    });
+
+    describe('opacity of the area', () => {
+      const areaOpacity = (mark: any, label: any = {field: 'b', type: 'quantitative'}) =>
+        compileMarks({data: DATA, mark, encoding: {...encoding, label}})[0].encode.update.opacity;
+
+      it('keeps the opacity of a labeled area without overlays', () => {
+        expect(areaOpacity('area')).toBeUndefined();
+        expect(areaOpacity({type: 'area', point: false})).toBeUndefined();
+        expect(areaOpacity({type: 'area', opacity: 0.2})).toEqual({value: 0.2});
+      });
+
+      it('reduces the opacity of an area with a point or a line overlay, as without a label', () => {
+        const reduced = {value: 0.7};
+        expect(areaOpacity({type: 'area', point: true})).toEqual(reduced);
+        expect(areaOpacity({type: 'area', point: 'transparent'})).toEqual(reduced);
+        expect(areaOpacity({type: 'area', line: true})).toEqual(reduced);
+      });
+
+      it('does not change the base mark of a line or a trail', () => {
+        const base = (mark: any, label?: any) =>
+          compileMarks({data: DATA, mark, encoding: label ? {...encoding, label} : encoding})[0].encode.update;
+        const label = {field: 'b', type: 'quantitative'};
+        for (const mark of ['line', 'trail']) {
+          expect(base(mark, label).opacity).toEqual(base(mark).opacity);
+        }
       });
     });
 
@@ -925,6 +969,39 @@ describe('encoding.label', () => {
         expect(group.marks[1].transform[0].avoidMarks).toBeUndefined();
       }
     });
+  });
+});
+
+describe('rebaseExpression', () => {
+  it('does not rewrite regular expression literals, even with a quote or a class', () => {
+    expect(rebaseExpression("test(/'/, datum.a) || test(/'/, datum.b)")).toBe(
+      "test(/'/, datum.datum.a) || test(/'/, datum.datum.b)",
+    );
+    expect(rebaseExpression('test(/datum/i, datum.a)')).toBe('test(/datum/i, datum.datum.a)');
+    expect(rebaseExpression('test(/[/]datum\\/x/g, datum.a)')).toBe('test(/[/]datum\\/x/g, datum.datum.a)');
+    expect(rebaseExpression('!/datum/.test(datum.a)')).toBe('!/datum/.test(datum.datum.a)');
+  });
+
+  it('does not take a division for a regular expression', () => {
+    expect(rebaseExpression('datum.a / datum.b / 2')).toBe('datum.datum.a / datum.datum.b / 2');
+    expect(rebaseExpression('(datum.a) / datum.b / (datum.c)')).toBe(
+      '(datum.datum.a) / datum.datum.b / (datum.datum.c)',
+    );
+    expect(rebaseExpression('datum["a"] / datum.b / 1.5e3 / datum')).toBe(
+      'datum.datum["a"] / datum.datum.b / 1.5e3 / datum.datum',
+    );
+  });
+
+  it('does not rewrite object keys or properties', () => {
+    expect(rebaseExpression("{datum: datum.a, 'datum': 1, b: {datum: 2}}")).toBe(
+      "{datum: datum.datum.a, 'datum': 1, b: {datum: 2}}",
+    );
+    expect(rebaseExpression('a ? datum : b')).toBe('a ? datum.datum : b');
+    expect(rebaseExpression('x?.datum + datum')).toBe('x?.datum + datum.datum');
+  });
+
+  it('keeps escaped quotes inside strings', () => {
+    expect(rebaseExpression(`'a\\'datum' + datum`)).toBe(`'a\\'datum' + datum.datum`);
   });
 });
 
